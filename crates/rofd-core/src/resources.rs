@@ -17,7 +17,7 @@ use crate::raw::{
 use crate::{Color, Error, LineCap, LineJoin, ResourceLimits, Result};
 
 /// A document resource category.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
 pub enum ResourceKind {
     /// A font resource.
@@ -187,7 +187,7 @@ impl ImageResource {
 
 #[derive(Debug)]
 pub(crate) struct ResourceCatalog {
-    entries: HashMap<u64, ResourceEntry>,
+    entries: HashMap<(ResourceKind, u64), ResourceEntry>,
     strictness: crate::Strictness,
     draw_param_initialization: Mutex<()>,
     #[cfg(test)]
@@ -392,7 +392,7 @@ impl ResourceCatalog {
     }
 
     pub(crate) fn font(&self, id: u64, container: &Container, limit: u64) -> Result<FontResource> {
-        match self.entries.get(&id) {
+        match self.entries.get(&(ResourceKind::Font, id)) {
             Some(ResourceEntry::Font(font)) => Ok(FontResource {
                 identity: font.identity.clone(),
                 id: font.id,
@@ -434,7 +434,7 @@ impl ResourceCatalog {
         container: &Container,
         limit: u64,
     ) -> Result<ImageResource> {
-        match self.entries.get(&id) {
+        match self.entries.get(&(ResourceKind::Image, id)) {
             Some(ResourceEntry::Image(image)) => Ok(ImageResource {
                 identity: image.identity.clone(),
                 id: image.id,
@@ -481,6 +481,7 @@ impl ResourceCatalog {
             })
             .transpose()?;
         self.insert(
+            ResourceKind::Font,
             id,
             ResourceEntry::Font(FontRecord {
                 identity: ResourceIdentity::new(),
@@ -548,6 +549,7 @@ impl ResourceCatalog {
         };
         let path = asset_path(catalog_path, base_loc.as_deref(), &media_file)?;
         self.insert(
+            ResourceKind::Image,
             id,
             ResourceEntry::Image(ImageRecord {
                 identity: ResourceIdentity::new(),
@@ -578,6 +580,7 @@ impl ResourceCatalog {
             miter_limit: parse_positive(entry.miter_limit.as_deref(), "MiterLimit", id, path)?,
         };
         self.insert(
+            ResourceKind::DrawParam,
             id,
             ResourceEntry::DrawParam(DrawParamRecord {
                 id,
@@ -650,6 +653,7 @@ impl ResourceCatalog {
             ));
         }
         self.insert(
+            ResourceKind::VectorGraphic,
             id,
             ResourceEntry::VectorGraphic(VectorGraphicRecord {
                 content,
@@ -662,7 +666,7 @@ impl ResourceCatalog {
 
     /// Returns the graphic units of one reusable vector graphic.
     pub(crate) fn vector_graphic_units(&self, id: u64) -> Result<&[crate::raw::GraphicUnit]> {
-        match self.entries.get(&id) {
+        match self.entries.get(&(ResourceKind::VectorGraphic, id)) {
             Some(ResourceEntry::VectorGraphic(record)) => Ok(&record.content),
             Some(other) => Err(kind_mismatch(id, ResourceKind::VectorGraphic, other.kind())),
             None => Err(Error::UnknownResource { object_id: id }),
@@ -674,7 +678,7 @@ impl ResourceCatalog {
         id: u64,
     ) -> Result<crate::navigation::deferred::Actions> {
         self.vector_graphic_units(id)?;
-        Ok(match self.entries.get(&id) {
+        Ok(match self.entries.get(&(ResourceKind::VectorGraphic, id)) {
             Some(ResourceEntry::VectorGraphic(record)) => record.actions.clone(),
             _ => None,
         })
@@ -719,6 +723,7 @@ impl ResourceCatalog {
             }
         }
         self.insert(
+            ResourceKind::ColorSpace,
             id,
             ResourceEntry::ColorSpace(ColorSpaceRecord {
                 kind,
@@ -730,14 +735,22 @@ impl ResourceCatalog {
     }
 
     pub(crate) fn kind(&self, id: u64) -> Result<ResourceKind> {
-        self.entries
-            .get(&id)
-            .map(ResourceEntry::kind)
-            .ok_or(Error::UnknownResource { object_id: id })
+        for kind in [
+            ResourceKind::Font,
+            ResourceKind::Image,
+            ResourceKind::DrawParam,
+            ResourceKind::ColorSpace,
+            ResourceKind::VectorGraphic,
+        ] {
+            if self.entries.contains_key(&(kind, id)) {
+                return Ok(kind);
+            }
+        }
+        Err(Error::UnknownResource { object_id: id })
     }
 
     pub(crate) fn image_format(&self, id: u64) -> Result<ImageFormat> {
-        match self.entries.get(&id) {
+        match self.entries.get(&(ResourceKind::Image, id)) {
             Some(ResourceEntry::Image(image)) => Ok(image.format),
             Some(other) => Err(kind_mismatch(id, ResourceKind::Image, other.kind())),
             None => Err(Error::UnknownResource { object_id: id }),
@@ -745,7 +758,7 @@ impl ResourceCatalog {
     }
 
     pub(crate) fn draw_param(&self, id: u64) -> Result<PaintParameters> {
-        let requested = match self.entries.get(&id) {
+        let requested = match self.entries.get(&(ResourceKind::DrawParam, id)) {
             Some(ResourceEntry::DrawParam(record)) => record,
             Some(other) => return Err(kind_mismatch(id, ResourceKind::DrawParam, other.kind())),
             None => return Err(Error::UnknownResource { object_id: id }),
@@ -775,7 +788,7 @@ impl ResourceCatalog {
                 return Err(Error::InvalidStructure {
                     path: self
                         .entries
-                        .get(&current)
+                        .get(&(ResourceKind::DrawParam, current))
                         .map(ResourceEntry::declaration_path)
                         .unwrap_or("resource catalog")
                         .to_owned(),
@@ -784,7 +797,7 @@ impl ResourceCatalog {
             }
             let entry = self
                 .entries
-                .get(&current)
+                .get(&(ResourceKind::DrawParam, current))
                 .ok_or(Error::UnknownResource { object_id: current })?;
             let ResourceEntry::DrawParam(record) = entry else {
                 return Err(kind_mismatch(
@@ -897,7 +910,7 @@ impl ResourceCatalog {
     }
 
     fn color_space(&self, reference: &str, strict: bool) -> Result<Option<&ColorSpaceRecord>> {
-        let lookup = |id: u64| match self.entries.get(&id) {
+        let lookup = |id: u64| match self.entries.get(&(ResourceKind::ColorSpace, id)) {
             Some(ResourceEntry::ColorSpace(record)) => Ok(Some(record)),
             Some(other) => {
                 if strict {
@@ -924,10 +937,16 @@ impl ResourceCatalog {
             .and_then(lookup)
     }
 
-    fn insert(&mut self, id: u64, entry: ResourceEntry, path: &PackagePath) -> Result<()> {
+    fn insert(
+        &mut self,
+        kind: ResourceKind,
+        id: u64,
+        entry: ResourceEntry,
+        path: &PackagePath,
+    ) -> Result<()> {
         use std::collections::hash_map::Entry;
 
-        match self.entries.entry(id) {
+        match self.entries.entry((kind, id)) {
             Entry::Vacant(slot) => {
                 slot.insert(entry);
                 Ok(())
@@ -1318,7 +1337,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, OnceLock};
 
-    use super::{asset_path, Asset, DrawParamRecord, ResourceCatalog, ResourceEntry};
+    use super::{asset_path, Asset, DrawParamRecord, ResourceCatalog, ResourceEntry, ResourceKind};
     use crate::paint::PaintParameters;
     use crate::path::PackagePath;
     use crate::raw::MultiMediaEntry;
@@ -1328,7 +1347,7 @@ mod tests {
         let mut catalog = ResourceCatalog::empty();
         for id in 1..=length {
             catalog.entries.insert(
-                id,
+                (ResourceKind::DrawParam, id),
                 ResourceEntry::DrawParam(DrawParamRecord {
                     id,
                     relative: (id > 1).then_some(id - 1),
@@ -1548,7 +1567,7 @@ mod tests {
     #[test]
     fn failed_draw_param_resolution_is_deterministic_and_retryable() {
         let mut catalog = draw_param_catalog(2);
-        let ResourceEntry::DrawParam(record) = catalog.entries.get_mut(&1).unwrap() else {
+        let ResourceEntry::DrawParam(record) = catalog.entries.get_mut(&(ResourceKind::DrawParam, 1)).unwrap() else {
             panic!("expected DrawParam");
         };
         record.relative = Some(99);
@@ -1574,7 +1593,7 @@ mod tests {
     #[test]
     fn concurrent_failed_draw_param_resolution_is_consistent_and_unpublished() {
         let mut catalog = draw_param_catalog(2);
-        let ResourceEntry::DrawParam(record) = catalog.entries.get_mut(&1).unwrap() else {
+        let ResourceEntry::DrawParam(record) = catalog.entries.get_mut(&(ResourceKind::DrawParam, 1)).unwrap() else {
             panic!("expected DrawParam");
         };
         record.relative = Some(99);

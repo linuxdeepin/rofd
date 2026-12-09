@@ -137,26 +137,21 @@ fn jbig2_declarations_are_indexed_as_a_recognized_image_format() {
 }
 
 #[test]
-fn resource_ids_are_one_atomic_document_wide_space() {
+fn resource_ids_are_namespaced_per_kind() {
     let public = br#"<Res><Fonts><Font ID="9" FontName="one"/></Fonts></Res>"#;
     let document = br#"<Res><MultiMedias><MultiMedia ID="9" Type="Image" Format="PNG"><MediaFile>x</MediaFile></MultiMedia></MultiMedias></Res>"#;
     let doc = open(
         "<ofd:PublicRes>Res/Public.xml</ofd:PublicRes><ofd:DocumentRes>Res/Document.xml</ofd:DocumentRes>",
-        &[("Doc_0/Res/Public.xml", public), ("Doc_0/Res/Document.xml", document)],
+        &[("Doc_0/Res/Public.xml", public), ("Doc_0/Res/Document.xml", document), ("Doc_0/Res/x", b"img")],
     );
-    for id in [9, 999] {
-        assert!(matches!(
-            doc.font_resource(id),
-            Err(Error::DuplicateResourceId {
-                object_id: 9,
-                ref first_path,
-                first_kind: ResourceKind::Font,
-                ref duplicate_path,
-                duplicate_kind: ResourceKind::Image,
-            }) if first_path == "Doc_0/Res/Public.xml"
-                && duplicate_path == "Doc_0/Res/Document.xml"
-        ));
-    }
+    // After PMS 386033: resource IDs are namespaced per kind, so a Font with
+    // ID 9 and an Image with ID 9 coexist without conflict.
+    assert_eq!(doc.font_resource(9).unwrap().font_name(), "one");
+    assert_eq!(doc.image_resource(9).unwrap().format(), ImageFormat::Png);
+    assert!(matches!(
+        doc.font_resource(999),
+        Err(Error::UnknownResource { object_id: 999 })
+    ));
 
     let zero = open(
         "<ofd:PublicRes>Res/Public.xml</ofd:PublicRes>",
@@ -192,26 +187,19 @@ fn resource_ids_are_one_atomic_document_wide_space() {
             && duplicate_path == "Doc_0/Res/Public.xml"
     ));
 
-    let draw_param_duplicate = open(
+    let draw_param_same_id = open(
         "<ofd:PublicRes>Res/Public.xml</ofd:PublicRes>",
         &[(
             "Doc_0/Res/Public.xml",
             br#"<Res><Fonts><Font ID="6" FontName="font"/></Fonts><DrawParams><DrawParam ID="6"/></DrawParams></Res>"#,
         )],
     );
-    assert!(matches!(
-        draw_param_duplicate.font_resource(6),
-        Err(Error::DuplicateResourceId {
-            object_id: 6,
-            first_kind: ResourceKind::Font,
-            duplicate_kind: ResourceKind::DrawParam,
-            ..
-        })
-    ));
+    // After PMS 386033: a Font and a DrawParam sharing ID 6 coexist.
+    assert_eq!(draw_param_same_id.font_resource(6).unwrap().font_name(), "font");
 }
 
 #[test]
-fn unknown_ids_kind_mismatches_and_invalid_image_declarations_are_structured() {
+fn unknown_ids_and_invalid_image_declarations_are_structured() {
     let catalog = br#"<Res><Fonts><Font ID="1" FontName="system"/></Fonts><MultiMedias>
       <MultiMedia ID="2" Type="Image" Format="PNG"><MediaFile>x.png</MediaFile></MultiMedia>
     </MultiMedias></Res>"#;
@@ -219,21 +207,15 @@ fn unknown_ids_kind_mismatches_and_invalid_image_declarations_are_structured() {
         "<ofd:PublicRes>Res/r.xml</ofd:PublicRes>",
         &[("Doc_0/Res/r.xml", catalog)],
     );
+    // After PMS 386033: IDs are namespaced per kind, so looking up ID 1 as an
+    // Image (when only a Font with ID 1 exists) returns UnknownResource.
     assert!(matches!(
         doc.image_resource(1),
-        Err(Error::ResourceKindMismatch {
-            object_id: 1,
-            expected: ResourceKind::Image,
-            actual: ResourceKind::Font
-        })
+        Err(Error::UnknownResource { object_id: 1 })
     ));
     assert!(matches!(
         doc.font_resource(2),
-        Err(Error::ResourceKindMismatch {
-            object_id: 2,
-            expected: ResourceKind::Font,
-            actual: ResourceKind::Image
-        })
+        Err(Error::UnknownResource { object_id: 2 })
     ));
     assert!(matches!(
         doc.font_resource(99),
