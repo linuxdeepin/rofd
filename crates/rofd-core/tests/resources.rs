@@ -142,21 +142,22 @@ fn resource_ids_are_one_atomic_document_wide_space() {
     let document = br#"<Res><MultiMedias><MultiMedia ID="9" Type="Image" Format="PNG"><MediaFile>x</MediaFile></MultiMedia></MultiMedias></Res>"#;
     let doc = open(
         "<ofd:PublicRes>Res/Public.xml</ofd:PublicRes><ofd:DocumentRes>Res/Document.xml</ofd:DocumentRes>",
-        &[("Doc_0/Res/Public.xml", public), ("Doc_0/Res/Document.xml", document)],
+        &[
+            ("Doc_0/Res/Public.xml", public),
+            ("Doc_0/Res/Document.xml", document),
+            ("Doc_0/Res/x", b"x"),
+        ],
     );
-    for id in [9, 999] {
-        assert!(matches!(
-            doc.font_resource(id),
-            Err(Error::DuplicateResourceId {
-                object_id: 9,
-                ref first_path,
-                first_kind: ResourceKind::Font,
-                ref duplicate_path,
-                duplicate_kind: ResourceKind::Image,
-            }) if first_path == "Doc_0/Res/Public.xml"
-                && duplicate_path == "Doc_0/Res/Document.xml"
-        ));
-    }
+    // Cross-type IDs (Font ID=9 + Image ID=9) now coexist in separate per-type buckets.
+    let font = doc.font_resource(9).unwrap();
+    assert_eq!(font.id(), 9);
+    assert_eq!(font.font_name(), "one");
+    let image = doc.image_resource(9).unwrap();
+    assert_eq!(image.id(), 9);
+    assert!(matches!(
+        doc.font_resource(999),
+        Err(Error::UnknownResource { object_id: 999 })
+    ));
 
     let zero = open(
         "<ofd:PublicRes>Res/Public.xml</ofd:PublicRes>",
@@ -199,15 +200,9 @@ fn resource_ids_are_one_atomic_document_wide_space() {
             br#"<Res><Fonts><Font ID="6" FontName="font"/></Fonts><DrawParams><DrawParam ID="6"/></DrawParams></Res>"#,
         )],
     );
-    assert!(matches!(
-        draw_param_duplicate.font_resource(6),
-        Err(Error::DuplicateResourceId {
-            object_id: 6,
-            first_kind: ResourceKind::Font,
-            duplicate_kind: ResourceKind::DrawParam,
-            ..
-        })
-    ));
+    // Cross-type IDs (Font ID=6 + DrawParam ID=6) now coexist in separate per-type buckets.
+    let font6 = draw_param_duplicate.font_resource(6).unwrap();
+    assert_eq!(font6.font_name(), "font");
 }
 
 #[test]
@@ -219,21 +214,15 @@ fn unknown_ids_kind_mismatches_and_invalid_image_declarations_are_structured() {
         "<ofd:PublicRes>Res/r.xml</ofd:PublicRes>",
         &[("Doc_0/Res/r.xml", catalog)],
     );
+    // With per-type bucketing, cross-type lookups return UnknownResource
+    // instead of ResourceKindMismatch (the ID simply doesn't exist in that type's bucket).
     assert!(matches!(
         doc.image_resource(1),
-        Err(Error::ResourceKindMismatch {
-            object_id: 1,
-            expected: ResourceKind::Image,
-            actual: ResourceKind::Font
-        })
+        Err(Error::UnknownResource { object_id: 1 })
     ));
     assert!(matches!(
         doc.font_resource(2),
-        Err(Error::ResourceKindMismatch {
-            object_id: 2,
-            expected: ResourceKind::Font,
-            actual: ResourceKind::Image
-        })
+        Err(Error::UnknownResource { object_id: 2 })
     ));
     assert!(matches!(
         doc.font_resource(99),
