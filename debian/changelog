@@ -1,3 +1,10 @@
+rofd (0.4.5) unstable; urgency=medium
+
+  * chore: Update version to 0.4.5
+  * fix: bucket resource IDs per type to avoid cross-type collisions
+
+ -- zhanghongyuan <zhanghongyuan@uniontech.com>  Tue, 15 Dec 2026 21:20:22 +0800
+
 rofd (0.4.4) unstable; urgency=medium
 
   * chore: Update version to 0.4.4
